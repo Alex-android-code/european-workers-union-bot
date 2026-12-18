@@ -9,7 +9,7 @@ from pathlib import Path
 import telebot
 from maxhr import Catalog, generate_ad, safe_url
 from maxhr_crm import MaxHRCrm, SimpleForm, STATUSES, DOCUMENTS
-from public_text import WORDS, LANGUAGES, TYPES
+from public_text import WORDS, LANGUAGES, TYPES, CV_NOT_ACCEPTED
 from privacy.onboarding import Store, load_policy, render, revision, UI
 from existing_rights import handle_right
 
@@ -95,11 +95,14 @@ class PublicUI:
                 self.send(user,render(p,s['lang']),reply_markup=self.keyboard([[(w['yes'],f"consent:{revision(p)}"),(w['no'],'cancel')]]));return
         finally:store.close()
         s['form']=SimpleForm(job);self.question(user)
+    def cv_enabled(self,form):
+        return rcc.approved_for_rcc(self.env,form.data['vacancy_id']) and self.env.get('RCC_CV_REVIEWED')=='1'
+
     def question(self,user):
         s=self.session(user);w=WORDS[s['lang']];f=s['form'].field
         if f in DOCUMENTS:
             self.send(user,f+'?\n'+w['docs_note'],reply_markup=self.keyboard([[(w[k],'answer:'+k) for k in ('yes','no','unsure')]]))
-        else:self.send(user,w[f]+'?'+(' • CV (PDF ≤ 5 MB)' if f=='first_name' and self.env.get('RCC_CV_REVIEWED')=='1' else ''))
+        else:self.send(user,w[f]+'?'+(' • CV (PDF ≤ 5 MB)' if f=='first_name' and self.cv_enabled(s['form']) else ''))
     def answer(self,user,value):
         s=self.session(user);w=WORDS[s['lang']]
         if not intake_enabled(self.env):s.pop('form',None);self.send(user,w['disabled']);return
@@ -111,9 +114,11 @@ class PublicUI:
                 if form.answer(value):
                     # Reject a vacancy that closed while the form was being completed.
                     if not self.catalog.job(form.data['vacancy_id']):s.pop('form',None);self.send(user,w['missing']);return
-                    if self.env.get('RCC_REVIEWED')=='1':rcc.prepare(store,user,s,form)
+                    rcc_allowed=rcc.approved_for_rcc(self.env,form.data['vacancy_id'])
+                    if not self.cv_enabled(form):form.data.pop('cv_file_id',None)
+                    if rcc_allowed:rcc.prepare(store,user,s,form)
                     aid=MaxHRCrm(store,self.admins).submit(user,form,s['lang'],enabled=True)
-                    if self.env.get('RCC_REVIEWED')=='1':
+                    if rcc_allowed:
                         for admin in self.admins:
                             try:self.bot.send_message(admin,'EWU • Нова заявка '+str(aid))
                             except Exception:pass
@@ -164,16 +169,24 @@ class PublicUI:
         if m.chat.type!='private' or m.from_user.is_bot or m.chat.id!=m.from_user.id:return
         user=m.from_user.id;s=self.session(user,(m.from_user.language_code or 'uk').split('-')[0]);w=WORDS[s['lang']]
         raw=(m.text or '').strip();cmd=raw.split(maxsplit=1)[0].split('@')[0] if raw else ''
-        if getattr(m,'document',None) and 'form' in s and self.env.get('RCC_CV_REVIEWED')=='1' and intake_enabled(self.env):
-            doc=m.document
-            if doc.mime_type=='application/pdf' and 0<(doc.file_size or 0)<=5242880:
-                store=self.reviewed_store()
-                try:
-                    if store.allowed(user):
-                        s['form'].data['cv_file_id']=doc.file_id
-                        self.send(user,'CV ✓')
-                finally:store.close()
-            else:self.send(user,'CV • PDF ≤ 5 MB')
+        if getattr(m,'document',None) and 'form' in s:
+            form=s['form'];doc=m.document
+            if not self.cv_enabled(form) or not intake_enabled(self.env) or not self.catalog.job(form.data['vacancy_id']):
+                form.data.pop('cv_file_id',None)
+                self.send(user,CV_NOT_ACCEPTED[s['lang']])
+                return
+            store=self.reviewed_store()
+            try:
+                if not store.allowed(user):
+                    form.data.pop('cv_file_id',None)
+                    self.send(user,w['consent'])
+                    return
+                if (doc.mime_type=='application/pdf' and 0<(doc.file_size or 0)<=5242880
+                    and isinstance(doc.file_id,str) and doc.file_id):
+                    form.data['cv_file_id']=doc.file_id
+                    self.send(user,'CV ✓')
+                else:self.send(user,'CV • PDF ≤ 5 MB')
+            finally:store.close()
             self.question(user)
             return
         if cmd.startswith('/admin'):self.admin(user,raw);return
