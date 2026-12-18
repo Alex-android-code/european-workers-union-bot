@@ -3,6 +3,8 @@ import http from 'node:http';
 import pg from 'pg';
 import { generateText } from 'ai';
 import { rccConfig, civilVacancy, syntheticMessage, publish, QA_VACANCY } from './rcc-node.mjs';
+import { pullQaConfig, readPullQa } from './rcc-pull.mjs';
+const RCC_PULL_QA = pullQaConfig(process.env);
 const RCC = rccConfig(process.env);
 
 const { Pool } = pg;
@@ -310,6 +312,11 @@ async function poll(){
  }
 }
 http.createServer((req,res)=>{
+  if(req.url==='/api/rcc/qa-pull'){
+    const fixture=readPullQa(RCC_PULL_QA,req);
+    res.writeHead(fixture?200:404,{'content-type':'application/json','cache-control':'no-store'});
+    return res.end(JSON.stringify(fixture||{error:'Not found'}));
+  }
   if(req.url==='/api/health'){
     res.writeHead(200,{'content-type':'application/json'});
     return res.end(JSON.stringify({ok:true,name:'European Workers Union Bot',ai:AI_ENABLED}));
