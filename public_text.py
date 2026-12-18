@@ -11,6 +11,16 @@ ROWS={
 'uz':['🔎 Ish topish','🔥 Joriy vakansiyalar','💰 Yuqori maoshli ishlar','🏠 Turar joyli ish','👫 Juftliklar uchun ish','📋 Arizalarim','🏢 Men ish beruvchiman','📞 Koordinator bilan aloqa','EWU — amalni tanlang','Filtrlar','Shahar','Eng kam haq','Ish turi','Barchasi','Orqaga','Ariza berish','MaxHR tavsifi','Oxirgi muvaffaqiyatli yangilanish','Aniqlashtirish kerak','Arizalar vaqtincha yopiq. Shaxsiy ma’lumot va hujjat yubormang.','Saqlangan arizalar yo‘q.','Menyudan tanlang. Xabarlar saqlanmaydi.','MaxHR talablari','Brutto / netto — manbaga ko‘ra','Oyiga soatlar','Jadval','Bonuslar','Bo‘sh o‘rinlar','Ish tavsifi','Turar joy','Transport','Manbadagi ziddiyatlar','Ha','Yo‘q','Bilmayman','Ism','Familiya','Davlat kodi bilan telefon','Faqat hujjat borligini ayting. Rasm, raqam yoki nusxa yubormang. Hujjat mavjudligi qonuniy ishni tasdiqlamaydi.','Faqat administratorlar','Hamkorlik uchun EWU koordinatoriga murojaat qiling.','Anketasiz vakansiyalar. Shartlar MaxHR manbasi tilida. /my_data /withdraw /delete_data mavjud ma’lumotni boshqaradi.','MaxHR rasmiy kontakti hali tasdiqlanmagan.','Ariza saqlandi. Ishga kirish tasdig‘i emas.','Avval amaldagi maxfiylik xabarnomasini o‘qing.']}
 assert all(len(v)==len(KEYS) for v in ROWS.values()),[(k,len(v),len(KEYS)) for k,v in ROWS.items()]
 WORDS={lang:dict(zip(KEYS,row)) for lang,row in ROWS.items()}
+CV_NOT_ACCEPTED={
+    'uk':'CV не збережено. Не надсилайте файли для цієї вакансії.',
+    'pl':'CV nie zostało zapisane. Nie wysyłaj plików do tej oferty.',
+    'ru':'Резюме не сохранено. Не отправляйте файлы для этой вакансии.',
+    'en':'CV not saved. Do not send files for this vacancy.',
+    'de':'Lebenslauf nicht gespeichert. Senden Sie keine Dateien für diese Stelle.',
+    'es':'CV no guardado. No envíe archivos para esta vacante.',
+    'pt':'CV não guardado. Não envie ficheiros para esta vaga.',
+    'uz':'CV saqlanmadi. Bu vakansiya uchun fayl yubormang.',
+}
 LANGUAGES={'uk':'🇺🇦 Українська','pl':'🇵🇱 Polski','ru':'Русский','en':'🇬🇧 English','de':'🇩🇪 Deutsch','es':'🇪🇸 Español','pt':'🇵🇹 Português','uz':'🇺🇿 O‘zbekcha'}
 TYPES={
 'uk':{'warehouse':'Склад','production':'Виробництво','unspecified':'Уточнити'},
