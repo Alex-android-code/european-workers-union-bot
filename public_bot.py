@@ -1,5 +1,6 @@
 """Public EWU catalogue, private admin tools and fail-closed optional simple intake."""
 import io
+import rcc
 import json
 import os
 import sqlite3
@@ -98,7 +99,7 @@ class PublicUI:
         s=self.session(user);w=WORDS[s['lang']];f=s['form'].field
         if f in DOCUMENTS:
             self.send(user,f+'?\n'+w['docs_note'],reply_markup=self.keyboard([[(w[k],'answer:'+k) for k in ('yes','no','unsure')]]))
-        else:self.send(user,w[f]+'?')
+        else:self.send(user,w[f]+'?'+(' • CV (PDF ≤ 5 MB)' if f=='first_name' and self.env.get('RCC_CV_REVIEWED')=='1' else ''))
     def answer(self,user,value):
         s=self.session(user);w=WORDS[s['lang']]
         if not intake_enabled(self.env):s.pop('form',None);self.send(user,w['disabled']);return
@@ -110,7 +111,12 @@ class PublicUI:
                 if form.answer(value):
                     # Reject a vacancy that closed while the form was being completed.
                     if not self.catalog.job(form.data['vacancy_id']):s.pop('form',None);self.send(user,w['missing']);return
-                    MaxHRCrm(store,self.admins).submit(user,form,s['lang'],enabled=True)
+                    if self.env.get('RCC_REVIEWED')=='1':rcc.prepare(store,user,s,form)
+                    aid=MaxHRCrm(store,self.admins).submit(user,form,s['lang'],enabled=True)
+                    if self.env.get('RCC_REVIEWED')=='1':
+                        for admin in self.admins:
+                            try:self.bot.send_message(admin,'EWU • Нова заявка '+str(aid))
+                            except Exception:pass
                     s.pop('form',None);self.send(user,w['saved']);self.menu(user)
                 else:self.question(user)
             finally:store.close()
@@ -158,6 +164,18 @@ class PublicUI:
         if m.chat.type!='private' or m.from_user.is_bot or m.chat.id!=m.from_user.id:return
         user=m.from_user.id;s=self.session(user,(m.from_user.language_code or 'uk').split('-')[0]);w=WORDS[s['lang']]
         raw=(m.text or '').strip();cmd=raw.split(maxsplit=1)[0].split('@')[0] if raw else ''
+        if getattr(m,'document',None) and 'form' in s and self.env.get('RCC_CV_REVIEWED')=='1' and intake_enabled(self.env):
+            doc=m.document
+            if doc.mime_type=='application/pdf' and 0<(doc.file_size or 0)<=5242880:
+                store=self.reviewed_store()
+                try:
+                    if store.allowed(user):
+                        s['form'].data['cv_file_id']=doc.file_id
+                        self.send(user,'CV ✓')
+                finally:store.close()
+            else:self.send(user,'CV • PDF ≤ 5 MB')
+            self.question(user)
+            return
         if cmd.startswith('/admin'):self.admin(user,raw);return
         if cmd in ('/withdraw','/delete_data','/my_data','/status','/arrival'):
             s.pop('form',None)
@@ -182,6 +200,7 @@ class PublicUI:
         if cmd in ('/privacy','/about'):
             self.send(user,w['privacy_note']+'\n'+w['disabled']);return
         if cmd=='/start':
+            rcc.capture(s,raw)
             s.pop('form',None);self.menu(user)
             payload=raw.split(maxsplit=1)
             if len(payload)>1 and payload[1].startswith('job_'):self.card(user,payload[1][4:])
@@ -253,6 +272,7 @@ def create_public_bot(token,catalog_path,privacy_path,env=None,admins=(),bot_cli
     bot.message_handler(func=lambda m:True,content_types=['text','photo','document','contact','voice','video','audio','location','sticker'])(ui.message)
     bot.callback_query_handler(func=lambda c:True)(ui.callback)
     bot.ewu_ui=ui
+    if bot_client is None:rcc.start(ui,intake_enabled)
     return bot
 
 
@@ -290,3 +310,4 @@ def runtime_smoke(catalog_path):
             finally:check.close()
             return dict(languages=len(WORDS),vacancies=len(jobs),messages=probe.messages,persistence='ok',intake='disabled')
         finally:ui.catalog.close()
+
