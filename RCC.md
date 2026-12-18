@@ -1,0 +1,13 @@
+# EWU RCC v1.0
+
+Production base d07bae5b94fd383f97367972a6a03cd70c960094. Feature disabled by default.
+Run python test_rcc.py with repository dependencies. Telegram, catalogue lookup and HTTP are mocked. SQLite is real. Check JS with node --check < RCC.gs.
+
+## Release checklist
+
+1. Confirm actual public Python runtime and include rcc.py in its build. Verify the reviewed privacy notice covers Sheets, CV if enabled, retention and deletion. Check the existing admin IDs are authorized recruiter accounts. Keep access restricted. Do not share the workbook for role separation. Approvers can provide decisions to the recruiter separately.
+2. Use a separate Apps Script deployment of RCC.gs under the existing owner. Set Script Properties RCC_ID to the isolated test workbook ID and CRM_SHARED_SECRET to the matching secret from secure storage (at least 32 characters). Never replace the legacy endpoint. Verify the deployment permits signed POSTs and rejects unsigned writes. Test replay and simultaneous writes. Never put credentials in the workbook.
+3. Set RCC_SCRIPT_URL to the deployment /exec URL. RCC_REVIEWED=1 enables delivery only alongside existing reviewed intake. RCC_CV_REVIEWED=1 separately enables optional PDF file IDs in the private SQLite form. No file is downloaded or scanned. Check consent, deletion, admin access and build before release. Never run two pollers on the same Telegram token.
+4. Verify a synthetic candidate only in isolation before switching RCC_ID. Do not enable live collection before addressing privacy deletion propagation, role controls and real end-to-end testing. Monitor pending records and errors. The worker retries every 60–900 seconds. A bad record can block later deliveries.
+5. Candidates A:F holds pseudonymous intake. Match ID with the private bot database. Append events to Pipeline in chronological order with ID, status, date, actor, reason and next deadline. Never sort this log in place. Enter both human approvals in HR Control before recording approval. Record actual start in Onboarding F and Pipeline. Enter retention checks only when due. Keep Onboarding order stable. Extend formulas before row 1000. Reports shows rolling 24-hour and 7-day counts. Dashboard counts applications reaching a stage, including repeat applicants across different jobs.
+6. Before upgrades copy the restricted workbook and back up SQLite via its backup API. Restore by disabling RCC_REVIEWED and RCC_CV_REVIEWED, reverting Railway to the base deployment and disabling the separate Apps Script deployment. Preserve databases and reconcile new records in a copy before restoring Sheets version history.
