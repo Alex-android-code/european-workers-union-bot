@@ -3,12 +3,28 @@ import hashlib
 import hmac
 import json
 import logging
+import re
 import threading
 import time
 import requests
 from privacy.onboarding import revision
 
 SOURCES = 'facebook telegram linkedin threads olx referral other'.split()
+VACANCY_ID = re.compile(r'[a-zA-Z0-9][a-zA-Z0-9_.:+-]{0,127}')
+
+
+def civilian_ids(raw):
+    if not isinstance(raw, str) or not raw:
+        return frozenset()
+    try:
+        values = json.loads(raw)
+    except (ValueError, RecursionError):
+        return frozenset()
+    if not isinstance(values, list) or not all(
+        isinstance(value, str) and VACANCY_ID.fullmatch(value) for value in values
+    ):
+        return frozenset()
+    return frozenset(values)
 
 
 def capture(session, raw):
@@ -42,6 +58,9 @@ def pending(store, key):
 
 def deliver(ui):
     env = ui.env
+    approved = civilian_ids(env.get('RCC_CIVIL_VACANCY_IDS'))
+    if not approved:
+        return
     url = env['RCC_SCRIPT_URL']
     key = env['CRM_SHARED_SECRET']
     if not url.startswith('https://script.google.com/macros/s/') or len(key)<32:
@@ -49,6 +68,8 @@ def deliver(ui):
     store = ui.reviewed_store()
     try:
         for row in pending(store, key):
+            if row[3] not in approved:
+                continue
             body = json.dumps([int(time.time()), row])
             sig = hmac.new(key.encode(), body.encode(), hashlib.sha256).hexdigest()
             response = requests.post(url,json=dict(body=body,sig=sig),timeout=15)
