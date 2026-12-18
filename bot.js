@@ -2,6 +2,8 @@ import crypto from 'node:crypto';
 import http from 'node:http';
 import pg from 'pg';
 import { generateText } from 'ai';
+import { rccConfig, civilVacancy, syntheticMessage, publish, QA_VACANCY } from './rcc-node.mjs';
+const RCC = rccConfig(process.env);
 
 const { Pool } = pg;
 const TOKEN = String(process.env.TELEGRAM_TOKEN || '');
@@ -78,6 +80,8 @@ async function init(){
   "CREATE TABLE IF NOT EXISTS ewu_messages(id uuid primary key,telegram_id bigint not null,direction text not null,body text not null,created_at timestamptz default now())",
   "CREATE TABLE IF NOT EXISTS ewu_settings(key text primary key,value text not null,updated_at timestamptz default now())"
  ];
+ if(RCC?.mode==='live') ddl.push(
+  "CREATE TABLE IF NOT EXISTS ewu_rcc_outbox(id uuid primary key REFERENCES ewu_applications(id) ON DELETE CASCADE, vacancy text not null, language text not null, created_at timestamptz not null default now(), attempts int not null default 0, delivered_at timestamptz, retry_at timestamptz not null default now())");
  for(const s of ddl) await pool.query(s);
 }
 
@@ -172,13 +176,25 @@ async function notifyRecruitmentGroup(kind,data,ai,status){
  catch(e){ console.error('group notify',e.message); }
 }
 
-async function finalize(msg,s,kind,data){
+async function finalize(msg,s,kind,rawData){
+ const {rcc_vacancy,_rcc_pending,...data}=rawData;
  let ai={summary:'',score:null};
  if(kind==='candidate') ai=await aiCandidate(data,s.lang);
  else ai.summary=await aiSummary(kind,data,s.lang);
  const status=kind==='candidate'?(ai.score>=8?'HOT CANDIDATE':ai.score>=6?'WARM CANDIDATE':'NEW'):'NEW';
- await pool.query('INSERT INTO ewu_applications(id,kind,telegram_id,username,language,full_name,phone,status,ai_score,ai_summary,data) VALUES($1,$2,$3,$4,$5,$6,$7,$8,$9,$10,$11)',
-  [uuid(),kind,msg.from.id,msg.from.username||'',s.lang,data.full_name||data.contact_person||'',data.phone||'',status,ai.score,ai.summary,JSON.stringify(data)]);
+ const applicationId=uuid();
+ const rccVacancy=kind==='candidate'?civilVacancy(RCC,s.data?.rcc_vacancy):null;
+ const insertSql='INSERT INTO ewu_applications(id,kind,telegram_id,username,language,full_name,phone,status,ai_score,ai_summary,data) VALUES($1,$2,$3,$4,$5,$6,$7,$8,$9,$10,$11)';
+ const params=[applicationId,kind,msg.from.id,msg.from.username||'',s.lang,data.full_name||data.contact_person||'',data.phone||'',status,ai.score,ai.summary,JSON.stringify(data)];
+ if(rccVacancy){
+   const tx=await pool.connect();
+   try{
+     await tx.query('BEGIN');
+     await tx.query(insertSql,params);
+     await tx.query('INSERT INTO ewu_rcc_outbox(id,vacancy,language) VALUES($1,$2,$3)',[applicationId,rccVacancy,s.lang]);
+     await tx.query('COMMIT');
+   }catch(e){await tx.query('ROLLBACK');throw e}finally{tx.release()}
+ }else await pool.query(insertSql,params);
  if(kind==='candidate'){
    try{
      const note='EWU '+status+(ai.score?(' · score '+ai.score+'/10'):'')+'\n'+(ai.summary||'');
@@ -219,6 +235,20 @@ async function handle(msg){
    return;
  }
 
+ const syntheticId=syntheticMessage(RCC,msg,text);
+ if(syntheticId){
+   const ok=await publish(RCC,{id:syntheticId,vacancy:QA_VACANCY,created:new Date(),language:'uk'});
+   return tg('sendMessage',{chat_id:msg.chat.id,text:ok?'RCC QA: запис у тестовій таблиці підтверджено.':'RCC QA: підтвердження не отримано.'});
+ }
+ if (text.startsWith('/rcc_qa')) return;
+ const rccStart=text.match(/^\/start rcc_([A-Za-z0-9][A-Za-z0-9_.:+-]{0,63})$/);
+ if(rccStart && msg.chat?.type==='private'){
+   const vacancy=civilVacancy(RCC,rccStart[1]);
+   if(!vacancy) return send(msg.chat.id,'Набір через це посилання недоступний. /start · Nabór przez ten link jest niedostępny.');
+   const prior=await session(msg.from.id);
+   await setSession(msg.from.id,prior?.lang||'uk','rcc_consent',0,{_rcc_pending:vacancy});
+   return send(msg.chat.id,'RCC зберігає код заявки, вакансію, дату, джерело та мову, без ПІБ і телефону. Прочитайте правила: '+RCC.policy+' . Щоб продовжити: /rcc_agree. Скасувати: /start.\nRCC zapisuje kod zgłoszenia, ofertę, datę, źródło i język, bez imienia i telefonu. Aby kontynuować: /rcc_agree. Anuluj: /start.');
+ }
  await saveMsg(msg.from.id,'in',text);
  if(text==='/start'||text==='/reset') return start(msg);
  let s=await session(msg.from.id);
@@ -229,6 +259,13 @@ async function handle(msg){
   return send(msg.chat.id,L[lang].welcome,menuKeyboard(lang));
  }
  const lang=s.lang||'en';
+ if(s.mode==='rcc_consent'){
+   const vacancy=civilVacancy(RCC,s.data?._rcc_pending);
+   if(!vacancy) return start(msg);
+   if(text!=='/rcc_agree') return send(msg.chat.id,'Щоб продовжити / Aby kontynuować: /rcc_agree. Скасувати / Anuluj: /start.');
+   await setSession(msg.from.id,lang,'candidate',0,{rcc_vacancy:vacancy});
+   return send(msg.chat.id,flows.candidate.q[lang][0]);
+ }
  if(text===L[lang].menu){await setSession(msg.from.id,lang,'menu',0,{});return send(msg.chat.id,L[lang].welcome,menuKeyboard(lang))}
  if(['candidate','employer','legal'].includes(s.mode)) return handleFlow(msg,s,text);
  if(s.mode==='contact'){
@@ -281,4 +318,18 @@ http.createServer((req,res)=>{
   res.end(JSON.stringify({error:'Not found'}));
 }).listen(PORT,'0.0.0.0',()=>console.log('EWU health server on '+PORT));
 
+let rccBusy=false;
+if(RCC?.mode==='live') setInterval(async()=>{
+ if(rccBusy)return;
+ rccBusy=true;
+ try{
+   const items=await q("SELECT id,vacancy,language,created_at FROM ewu_rcc_outbox WHERE delivered_at IS NULL AND attempts<5 AND retry_at<=now() ORDER BY retry_at LIMIT 5");
+   for(const item of items){
+     if(!civilVacancy(RCC,item.vacancy))continue;
+     const ok=await publish(RCC,{...item,created:item.created_at});
+     if(ok)await pool.query('UPDATE ewu_rcc_outbox SET delivered_at=now() WHERE id=$1',[item.id]);
+     else await pool.query("UPDATE ewu_rcc_outbox SET attempts=attempts+1,retry_at=now()+interval '2 minutes' WHERE id=$1",[item.id]);
+   }
+ }catch{console.error('RCC delivery temporarily unavailable')}finally{rccBusy=false}
+},60000);
 poll().catch(e=>{console.error(e);process.exit(1)});
