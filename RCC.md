@@ -4,6 +4,8 @@ Production base d07bae5b94fd383f97367972a6a03cd70c960094. Feature disabled by de
 
 ## Civilian-scope release gate
 
+Both Railway’s RCC sender and the Apps Script receiver default to no delivery. Configure the same reviewed JSON array of civilian vacancy IDs in Railway’s RCC_CIVIL_VACANCY_IDS and the Apps Script property of that name. Missing or invalid sender configuration does not initiate a connection. An unlisted vacancy is not sent or marked delivered. Leave RCC_CV_REVIEWED off until CV intake is scoped by vacancy and its deletion is verified.
+
 The Apps Script receiver rejects intake by default unless the vacancy belongs to an independently verified, separate civilian scope. No production vacancy IDs have been approved in this change. Do not deploy or enable delivery for unverified roles, including REATECH. Verify the scope with HR before any release, and perform isolated synthetic tests only until then. Aggregate reporting must not analyze mixed or unverified recruitment data. The receiver guard does not replace privacy/deletion controls or end-to-end testing.
 Run python test_rcc.py with repository dependencies. Telegram, catalogue lookup and HTTP are mocked. SQLite is real. Check JS with node --check < RCC.gs.
 
