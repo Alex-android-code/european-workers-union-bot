@@ -4,11 +4,11 @@ const UUID=/^[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}$/;
 const QA='RCC-QA-SYNTH';
 const digest=(s)=>createHash('sha256').update(s,'utf8').digest();
 export function pullQaConfig(env){
-  if(env.RCC_PULL_QA_ENABLED!=='1'||!/^[a-f0-9]{64}$/.test(env.RCC_PULL_QA_TOKEN||'')||
+  if(env.RCC_PULL_QA_ENABLED!=='1'||!/^[a-f0-9]{64}$/.test(env.RCC_PULL_QA_TOKEN_HASH||'')||
     !UUID.test(env.RCC_PULL_QA_ID||''))return null;
   const expiry=Date.parse(env.RCC_PULL_QA_EXPIRES||'');
   if(!Number.isFinite(expiry))return null;
-  return {tokenHash:digest(env.RCC_PULL_QA_TOKEN),id:env.RCC_PULL_QA_ID,expiry};
+  return {tokenHash:Buffer.from(env.RCC_PULL_QA_TOKEN_HASH,'hex'),id:env.RCC_PULL_QA_ID,expiry};
 }
 export function readPullQa(config, req, now=Date.now()){
   const auth=req.headers?.authorization;
