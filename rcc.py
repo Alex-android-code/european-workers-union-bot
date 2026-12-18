@@ -27,6 +27,14 @@ def civilian_ids(raw):
     return frozenset(values)
 
 
+def approved_for_rcc(env, vacancy_id):
+    return (
+        env.get('RCC_REVIEWED') == '1'
+        and isinstance(vacancy_id, str)
+        and vacancy_id in civilian_ids(env.get('RCC_CIVIL_VACANCY_IDS'))
+    )
+
+
 def capture(session, raw):
     parts = raw.split()
     code = parts[1] if len(parts) == 2 else ''
