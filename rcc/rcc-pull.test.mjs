@@ -1,9 +1,10 @@
 import {test} from 'node:test';
 import assert from 'node:assert/strict';
+import {createHash} from 'node:crypto';
 import {pullQaConfig,readPullQa} from '../rcc-pull.mjs';
 const now=Date.UTC(2026,11,19);
 const token='a'.repeat(64), id='bca4aaf7-408c-461f-a64a-536b3d001cdf';
-const env={RCC_PULL_QA_ENABLED:'1',RCC_PULL_QA_TOKEN:token,RCC_PULL_QA_ID:id,RCC_PULL_QA_EXPIRES:new Date(now+300000).toISOString()};
+const env={RCC_PULL_QA_ENABLED:'1',RCC_PULL_QA_TOKEN_HASH:createHash('sha256').update(token).digest('hex'),RCC_PULL_QA_ID:id,RCC_PULL_QA_EXPIRES:new Date(now+300000).toISOString()};
 const req={url:'/api/rcc/qa-pull',method:'GET',headers:{authorization:'Bearer '+token}};
 test('missing configuration stays off',()=>assert.equal(pullQaConfig({}),null));
 test('single fixed synthetic record available with exact credential',()=>{
