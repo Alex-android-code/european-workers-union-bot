@@ -1,3 +1,13 @@
+function acceptsCivilVacancy_(raw, vacancyId) {
+  if (!raw || typeof vacancyId !== 'string') return false;
+  try {
+    const ids = JSON.parse(raw);
+    return Array.isArray(ids) && ids.every(x => typeof x === 'string') && ids.includes(vacancyId);
+  } catch (_) {
+    return false;
+  }
+}
+
 function doPost(e) {
   const props = PropertiesService.getScriptProperties();
   const key = props.getProperty('CRM_SHARED_SECRET');
@@ -10,6 +20,8 @@ function doPost(e) {
   const [stamp,row] = JSON.parse(body);
   if (!Number.isInteger(stamp) || Math.abs(Date.now()/1000-stamp)>300 ||
       row.length!==6 || !row.every(x=>typeof x==='string' && /^[a-zA-Z0-9][a-zA-Z0-9_.:+-]{0,127}$/.test(x))) return deny();
+  // Fail closed: only independently verified civilian vacancies may be ingested.
+  if (!acceptsCivilVacancy_(props.getProperty('RCC_CIVIL_VACANCY_IDS'), row[3])) return deny();
   const id=row[0];
   row[2]=new Date(row[2]);
   if (!Number.isFinite(row[2].getTime())) return deny();
