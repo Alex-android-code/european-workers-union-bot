@@ -46,3 +46,10 @@ function verifyRccPrivatePullQa(){
   console.log('PASS exact test cleanup');
  }
 }
+function issuePrivatePullQa(){
+ const p=PropertiesService.getScriptProperties(), token=(Utilities.getUuid()+Utilities.getUuid()).replace(/-/g,''), id=Utilities.getUuid();
+ const expiry=new Date(Date.now()+14*60000).toISOString();
+ p.setProperties({RCC_PULL_QA_TOKEN:token,RCC_PULL_QA_ID:id});
+ const tokenHash=Utilities.computeDigest(Utilities.DigestAlgorithm.SHA_256,token).map(b=>('0'+(b&255).toString(16)).slice(-2)).join('');
+ console.log('QA_TOKEN_HASH '+tokenHash+' QA_ID '+id+' QA_EXPIRY '+expiry);
+}
