@@ -1,0 +1,65 @@
+import {test} from 'node:test';
+import assert from 'node:assert/strict';
+import {createHash} from 'node:crypto';
+import {createServer} from 'node:http';
+import {PGlite} from '@electric-sql/pglite';
+import {queueConfig,setupQueue,joinQueue,removeQueue,adminLookup,pullBatch,ackBatch,qaFixture,queueHttp} from '../rcc-queue.mjs';
+const token='a'.repeat(64), hash=createHash('sha256').update(token).digest('hex');
+const fixture='f0d11ac7-ca7b-4297-b3f3-42359c222e8b';
+const cfg=queueConfig({RCC_QUEUE_MODE:'qa',RCC_QUEUE_QA_ID:fixture,RCC_QUEUE_TOKEN_HASH:hash,RCC_QUEUE_QA_EXPIRES:new Date(Date.now()+600000).toISOString()});
+const live=queueConfig({RCC_QUEUE_MODE:'live',RCC_QUEUE_TOKEN_HASH:hash,RCC_QUEUE_RELEASE_REVIEWED:'1',RCC_QUEUE_APPROVED_CIVIL_IDS:'["TEST-CIVIL-01"]',RCC_QUEUE_POLICY_URL:'https://example.com/privacy',RCC_QUEUE_ADMIN_ID:'101'});
+const actor='202', vacancy='TEST-CIVIL-01';
+const qs=async t=>{
+ const db=new PGlite(); t.after(()=>db.close());
+ const pool={query:(...args)=>db.query(...args),connect:async()=>({query:(...args)=>db.query(...args),release(){}})};
+ await setupQueue(pool); return pool;
+};
+test('queue off by default and live requires explicit confirmed IDs',()=>{
+ assert.equal(queueConfig({}),null);
+ assert.equal(queueConfig({RCC_QUEUE_MODE:'live',RCC_QUEUE_TOKEN_HASH:hash}),null);
+ assert.equal(queueConfig({RCC_QUEUE_MODE:'qa',RCC_QUEUE_TOKEN_HASH:hash,RCC_QUEUE_QA_ID:'bad'}),null);
+ assert.equal(live.mode,'live');
+});
+test('synthetic upsert/replay/ack/delete and scope isolation, actual PostgreSQL',async t=>{
+ const p=await qs(t);
+ assert.deepEqual(await qaFixture(p,cfg,'upsert',fixture),{ok:true});
+ assert.deepEqual(await qaFixture(p,cfg,'upsert',fixture),{ok:true});
+ assert.deepEqual(await pullBatch(p,live),{events:[],receipt:null});
+ let a=await pullBatch(p,cfg), b=await pullBatch(p,cfg);
+ assert.deepEqual(a,b);assert.equal(a.events.length,1);assert.equal(a.events[0].op,'upsert');
+ assert.equal(await ackBatch(p,cfg,a.events[0].seq,fixture),null);
+ assert.deepEqual(await ackBatch(p,cfg,a.events[0].seq,a.receipt),{ack:a.events[0].seq});
+ assert.deepEqual(await ackBatch(p,cfg,a.events[0].seq,a.receipt),{ack:a.events[0].seq});
+ assert.deepEqual(await pullBatch(p,cfg),{events:[],receipt:null});
+ await qaFixture(p,cfg,'delete',fixture);
+ let del=await pullBatch(p,cfg);assert.equal(del.events[0].op,'delete');assert.equal(del.events[0].id,fixture);
+});
+test('civil scope, one profile, owner-only removal and no PII in export',async t=>{
+ const p=await qs(t);assert.equal(await joinQueue(p,live,{actor,vacancy:'UNVERIFIED',language:'uk'}),null);
+ const id=await joinQueue(p,live,{actor,vacancy,language:'uk'});
+ assert.equal(await joinQueue(p,live,{actor,vacancy,language:'uk'}),id);
+ assert.equal(await adminLookup(p,live,{actor,id}),null);
+ assert.deepEqual(await adminLookup(p,live,{actor:'101',id}),{actor,vacancy});
+ assert.equal(await removeQueue(p,live,{actor:'666',id}),false);
+ let before=await pullBatch(p,live);assert.equal(before.events.length,1);
+ assert.deepEqual(Object.keys(before.events[0]).sort(),['created','id','language','op','seq','source','vacancy']);
+ assert.equal(await removeQueue(p,live,{actor,id}),true);
+ assert.equal(await adminLookup(p,live,{actor:'101',id}),null);
+ assert.deepEqual(await pullBatch(p,live),before);
+ await ackBatch(p,live,before.events[0].seq,before.receipt);
+ const del=await pullBatch(p,live);assert.equal(del.events[0].id,id);assert.equal(del.events[0].op,'delete');
+ await ackBatch(p,live,del.events[0].seq,del.receipt);
+ assert.deepEqual(await pullBatch(p,live),{events:[],receipt:null});
+});
+test('HTTP auth, endpoint scope, authenticated receipt, and inputs',async t=>{
+ const p=await qs(t), server=createServer((q,s)=>queueHttp(p,cfg,q,s));await new Promise(r=>server.listen(0,'127.0.0.1',r));t.after(()=>server.close());
+ const base='http://127.0.0.1:'+server.address().port, auth={authorization:'Bearer '+token,'content-type':'application/json'};
+ const send=(path,body,h={})=>fetch(base+path,{method:'POST',headers:{...auth,...h},body:JSON.stringify(body)});
+ assert.equal((await fetch(base+'/api/rcc/events')).status,404);
+ assert.equal((await send('/api/rcc/qa-fixture',{id:fixture,op:'upsert'})).status,200);
+ const b=await (await fetch(base+'/api/rcc/events',{headers:auth})).json();
+ assert.equal(b.events.length,1);
+ assert.equal((await send('/api/rcc/ack',{through:b.events[0].seq})).status,409);
+ const r=await send('/api/rcc/ack',{through:b.events[0].seq},{'x-rcc-receipt':b.receipt});
+ assert.equal(r.status,200);assert.deepEqual(await r.json(),{ack:b.events[0].seq});
+});
