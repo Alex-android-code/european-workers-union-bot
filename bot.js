@@ -4,6 +4,8 @@ import pg from 'pg';
 import { generateText } from 'ai';
 import { rccConfig, civilVacancy, syntheticMessage, publish, QA_VACANCY } from './rcc-node.mjs';
 import { pullQaConfig, readPullQa } from './rcc-pull.mjs';
+import {queueConfig,setupQueue,liveVacancy,joinQueue,removeQueue,adminLookup,queueHttp} from './rcc-queue.mjs';
+const RCCQ=queueConfig(process.env);
 const RCC_PULL_QA = pullQaConfig(process.env);
 const RCC = rccConfig(process.env);
 
@@ -85,6 +87,7 @@ async function init(){
  if(RCC?.mode==='live') ddl.push(
   "CREATE TABLE IF NOT EXISTS ewu_rcc_outbox(id uuid primary key REFERENCES ewu_applications(id) ON DELETE CASCADE, vacancy text not null, language text not null, created_at timestamptz not null default now(), attempts int not null default 0, delivered_at timestamptz, retry_at timestamptz not null default now())");
  for(const s of ddl) await pool.query(s);
+ if(RCCQ)await setupQueue(pool);
 }
 
 async function tg(method, body={}){
@@ -220,10 +223,41 @@ async function handleFlow(msg,s,text){
  if(idx+1<f.fields.length){await setSession(msg.from.id,lang,s.mode,idx+1,data);await send(msg.chat.id,f.q[lang][idx+1]);}
  else await finalize(msg,s,s.mode,data);
 }
+async function rccQueueMessage(msg,text){
+ if(msg.chat?.type!=='private'||RCCQ?.mode!=='live')return false;
+ const actor=String(msg.from.id), reply=text=>tg('sendMessage',{chat_id:msg.chat.id,text});
+ const apply=text.match(/^\/start rccq_([A-Z0-9][A-Z0-9_-]{1,39})$/);
+ const withdraw=text.match(/^\/rcc_delete ([a-f0-9-]{36})$/);
+ const contact=text.match(/^\/rcc_contact ([a-f0-9-]{36})$/);
+ if(withdraw){
+   const ok=await removeQueue(pool,RCCQ,{actor,id:withdraw[1]});
+   await reply(ok?'Заявку видалено з бота. Видалення в RCC очікує синхронізації.':'Не знайдено активної заявки, яку ти можеш видалити.');return true;
+ }
+ if(contact){
+   const row=await adminLookup(pool,RCCQ,{actor,id:contact[1]});
+   await reply(row?'RCC '+contact[1]+' · '+row.vacancy+' · Telegram user ID '+row.actor:'Заявку не знайдено або доступу немає.');return true;
+ }
+ if(apply){
+  if(!liveVacancy(RCCQ,apply[1])){await reply('Ця вакансія недоступна. / Ta oferta jest niedostępna.');return true;}
+  const old=await session(msg.from.id), lang=old?.lang||'uk';
+  await setSession(msg.from.id,lang,'rccq_consent',0,{vacancy:apply[1]});
+  await reply('У боті зберігається твій Telegram ID для зв’язку. У RCC лише код заявки, вакансія, час, джерело та мова. Правила: '+RCCQ.policy+' . Подати: /rccq_agree. Скасувати: /start.\nBot zapisuje Telegram ID do kontaktu; RCC przechowuje tylko kod zgłoszenia i metadane. Zgłoszenie: /rccq_agree. Anuluj: /start.');return true;
+ }
+ if(text==='/rccq_agree'){
+  const pending=await session(msg.from.id);
+  if(pending?.mode!=='rccq_consent'||!liveVacancy(RCCQ,pending.data?.vacancy)){await reply('Активної заявки немає. / Brak aktywnego zgłoszenia.');return true;}
+  const id=await joinQueue(pool,RCCQ,{actor,vacancy:pending.data.vacancy,language:pending.lang||'uk'});
+  if(!id){await reply('Не вдалося подати заявку. / Nie udało się wysłać zgłoszenia.');return true;}
+  await setSession(msg.from.id,pending.lang||'uk','menu',0,{});
+  await reply('Заявку збережено. Код: '+id+'\nВидалити / Usuń: /rcc_delete '+id);return true;
+ }
+ return false;
+}
 async function handle(msg){
  if(!msg?.from?.id) return;
  const text=String(msg.text||'').trim();
  if(!text) return;
+ if(await rccQueueMessage(msg,text))return;
 
  if(msg.chat?.type==='group' || msg.chat?.type==='supergroup'){
    if(text.startsWith('/bindgroup')){
@@ -312,6 +346,8 @@ async function poll(){
  }
 }
 http.createServer((req,res)=>{
+  if(['/api/rcc/events','/api/rcc/ack','/api/rcc/qa-fixture'].includes(req.url))return void queueHttp(pool,RCCQ,req,res);
+
   if(req.url==='/api/rcc/qa-pull'){
     const fixture=readPullQa(RCC_PULL_QA,req);
     res.writeHead(fixture?200:404,{'content-type':'application/json','cache-control':'no-store'});
